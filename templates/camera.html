@@ -1,0 +1,303 @@
+{% extends "base.html" %}{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+{% endblock %}{% block content %}
+<main class="camera-page">
+<div class="camera-top"><a href="{{ url_for('dashboard') }}" class="back">← ກັບໜ້າຫຼັກ</a><span id="aiStatus" class="status-pill searching">● ລໍຖ້າເຊື່ອມກ້ອງມືຖື</span></div>
+<section class="pair-panel" id="pairPanel">
+  <div><p class="eyebrow">CONNECT YOUR PHONE CAMERA</p><h2>ເຊື່ອມກ້ອງມືຖືກັບ PC</h2><p class="muted">ກົດສ້າງ QR Code ແລ້ວໃຊ້ມືຖືສະແກນ. ເປີດໜ້ານີ້ຄ້າງໄວ້.</p><button class="primary" id="makePair">＋ ສ້າງ QR Code ເພື່ອເຊື່ອມຕໍ່</button></div>
+  <div class="qr-area"><div id="qrcode"><span>QR</span></div><b id="pairCode">ຍັງບໍ່ມີລະຫັດ</b><small id="pairHint">QR Code ຈະສະແດງຢູ່ບ່ອນນີ້</small><a id="phoneLink" href="#" target="_blank" rel="noopener" hidden>ເປີດລິ້ງໃນມືຖື</a><small id="pairError" role="alert"></small></div>
+</section>
+<section class="jumpcourt-toolbar">
+  <div class="jumpcourt-control"><label for="jumpMode">ໂໝດການກະໂດດ</label><select id="jumpMode"><option value="both" selected>Both • ທຸກຮູບແບບ</option><option value="vertical">Vertical Jump</option><option value="rope">Rope Skipping</option></select></div>
+  <div class="jumpcourt-camera-choice"><span>ແຫຼ່ງກ້ອງ</span><button type="button" id="pcCameraBtn" class="source-btn">📷 PC Camera</button><button type="button" id="phoneCameraBtn" class="source-btn active">📱 Phone Camera</button></div>
+</section>
+<div class="camera-stage" id="cameraStage"><video id="remoteVideo" playsinline autoplay muted></video><canvas id="outputCanvas"></canvas><button type="button" id="fullscreenBtn" class="fullscreen-btn" aria-label="ຂະຫຍາຍເຕັມຈໍ" title="ຂະຫຍາຍເຕັມຈໍ">⛶ <span>ເຕັມຈໍ</span></button>
+<div class="person-box" id="personBox"><span>AI BODY TRACKING</span></div>
+<div class="camera-overlay-top"><div class="counter-float"><strong id="jumpCount">0</strong><span>ຄັ້ງທີ່ກະໂດດ</span></div><div class="cam-state" id="camState">ລໍຖ້າກ້ອງມືຖື</div></div>
+<div class="camera-overlay-metrics"><div class="camera-metrics"><div><small>ເວລາ</small><b id="timer">00:00</b></div><div><small>ຄວາມໄວ</small><b id="rate">0 / ນາທີ</b></div><div><small>ຄວາມສູງສູງສຸດ</small><b id="jumpHeight">-- cm</b></div><div><small>ເວລາລອຍ</small><b id="airtime">-- s</b></div></div></div><div class="camera-overlay-controls"><div class="camera-controls"><button id="startBtn" class="primary start-btn" disabled>● ລໍຖ້າການໂດດ • AUTO START</button><button id="pauseBtn" class="round-btn" disabled>Ⅱ<small>ພັກ</small></button><button id="stopBtn" class="round-btn stop-btn" disabled>■<small>ຢຸດ ແລະ ບັນທຶກ</small></button></div></div><div class="camera-overlay-bottom"><span class="ai-ready" id="readyText">● ລໍຖ້າກ້ອງ</span><span class="camera-hint" id="jumpHint">AI ກວດຈັບການລອຍຕົວ ແລະ ການລົງພື້ນ</span></div></div>
+
+
+<p class="camera-note">ໝາຍເຫດ: ເລືອກໃຊ້ກ້ອງ PC ໂດຍກົງ ຫຼື ກ້ອງມືຖືຜ່ານ QR/WebRTC. ກ້ອງຕ້ອງໃຊ້ HTTPS ຫຼື localhost. ຄວາມສູງກະໂດດແມ່ນຄ່າປະເມີນຈາກເວລາລອຍຕົວ ແລະຕ້ອງປັບລະດັບພື້ນກ່ອນ.</p>
+</main>
+<script>
+const video=document.getElementById('remoteVideo'), canvas=document.getElementById('outputCanvas'), ctx=canvas.getContext('2d');
+const statusEl=document.getElementById('aiStatus'), readyText=document.getElementById('readyText'), box=document.getElementById('personBox');
+
+const cameraStage=document.getElementById('cameraStage'), fullscreenBtn=document.getElementById('fullscreenBtn');
+function isCameraFullscreen(){return document.fullscreenElement===cameraStage||cameraStage.classList.contains('camera-stage-expanded');}
+async function toggleCameraFullscreen(){
+ try{
+  if(document.fullscreenElement===cameraStage){await document.exitFullscreen();}
+  else if(document.fullscreenElement){await document.exitFullscreen();await cameraStage.requestFullscreen();}
+  else if(cameraStage.requestFullscreen){await cameraStage.requestFullscreen();}
+  else{cameraStage.classList.toggle('camera-stage-expanded');document.body.classList.toggle('camera-expanded',cameraStage.classList.contains('camera-stage-expanded'));}
+ }catch(err){
+  console.warn('Fullscreen API unavailable; using expanded view:',err);
+  cameraStage.classList.toggle('camera-stage-expanded');document.body.classList.toggle('camera-expanded',cameraStage.classList.contains('camera-stage-expanded'));
+ }
+ updateFullscreenButton();
+}
+function updateFullscreenButton(){
+ const expanded=isCameraFullscreen();
+ fullscreenBtn.innerHTML=expanded?'⛶ <span>ອອກເຕັມຈໍ</span>':'⛶ <span>ເຕັມຈໍ</span>';
+ fullscreenBtn.setAttribute('aria-label',expanded?'ອອກຈາກເຕັມຈໍ':'ຂະຫຍາຍເຕັມຈໍ');
+ fullscreenBtn.title=expanded?'ອອກຈາກເຕັມຈໍ':'ຂະຫຍາຍເຕັມຈໍ';
+}
+fullscreenBtn.addEventListener('click',toggleCameraFullscreen);
+document.addEventListener('fullscreenchange',updateFullscreenButton);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&cameraStage.classList.contains('camera-stage-expanded')){cameraStage.classList.remove('camera-stage-expanded');document.body.classList.remove('camera-expanded');updateFullscreenButton();}});
+
+let pose=null, pc=null, roomCode=null, cursor=-1, running=false, paused=false, jumps=0, seconds=0, tick=null, airborne=false, floorY=null, floorSamples=[], lastStableFootY=null, calibrationReady=false, jumpCandidateFrames=0, lastJump=0, pendingCandidates=[], signalTimer=null, polling=false, sessionFinished=false, finishing=false, localStream=null, takeoffAt=0, lastAirtime=0, currentHeight=0, maxHeight=0, totalHeight=0, totalAirtime=0, heightSamples=0, lastPoseFrame=0, poseBusy=false, jumpMode="both";
+const ICE_SERVERS={{ ice_servers|tojson }};
+const $=id=>document.getElementById(id);
+function status(t,ok=false){statusEl.textContent='● '+t;statusEl.className='status-pill '+(ok?'ready':'searching');readyText.textContent='● '+t;}
+function formatTime(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
+function updateStats(){$('jumpCount').textContent=jumps;$('timer').textContent=formatTime(seconds);$('rate').textContent=(seconds?Math.round(jumps/(seconds/60)):0)+' / ນາທີ';$('calories').textContent=(jumps*.08).toFixed(1)+' kcal';$('jumpHeight').textContent=heightSamples?maxHeight.toFixed(0)+' cm':'-- cm';$('airtime').textContent=lastAirtime?lastAirtime.toFixed(2)+' s':'-- s';}
+function startAutomaticWorkout(now){
+ if(running||paused||finishing)return;
+ if(sessionFinished){jumps=0;seconds=0;maxHeight=0;totalHeight=0;totalAirtime=0;heightSamples=0;lastAirtime=0;sessionFinished=false;updateStats();}
+ running=true;airborne=false;lastJump=now;
+ $('startBtn').disabled=true;$('startBtn').textContent='● ກຳລັງນັບອັດຕະໂນມັດ';
+ $('pauseBtn').disabled=false;$('stopBtn').disabled=false;
+ status('ເລີ່ມນັບອັດຕະໂນມັດແລ້ວ',true);
+ tick=setInterval(()=>{
+  if(!running||paused)return;
+  if(Date.now()-lastJump>=4000){finishWorkout('ຢຸດກະໂດດ 4 ວິນາທີ');return;}
+  seconds++;updateStats();
+ },1000);
+}
+async function finishWorkout(reason='ຢຸດການຝຶກ'){
+ if(!running||finishing)return;
+ finishing=true;running=false;paused=false;airborne=false;
+ if(tick){clearInterval(tick);tick=null;}
+ const finalJumps=jumps,finalSeconds=seconds,finalMode=jumpMode,finalMaxHeight=maxHeight,finalAvgHeight=heightSamples?totalHeight/heightSamples:0,finalAvgAirtime=heightSamples?totalAirtime/heightSamples:0,finalAirtime=lastAirtime;
+ $('pauseBtn').disabled=true;$('stopBtn').disabled=true;
+ $('startBtn').disabled=true;$('startBtn').textContent='✓ FINISHED • ລໍຖ້າຮອບໃໝ່';
+ status('ສິ້ນສຸດການຝຶກ • ກຳລັງບັນທຶກຄະແນນ',true);
+ try{
+  if(finalJumps>0){
+   const r=await fetch('/api/workout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jumps:finalJumps,duration:finalSeconds,mode:finalMode,max_jump_height:finalMaxHeight,average_jump_height:finalAvgHeight,average_airtime:finalAvgAirtime,last_airtime:finalAirtime})});
+   const data=await r.json().catch(()=>({}));
+   if(!r.ok||!data.ok)throw new Error(data.error||'Save failed');
+   status('ບັນທຶກຜົນສຳເລັດ • ລໍຖ້າຮອບໃໝ່',true);
+   alert('ສະຫຼຸບຜົນການຝຶກ\\nຈຳນວນ: '+finalJumps+' ຄັ້ງ\\nເວລາ: '+formatTime(finalSeconds)+'\\n'+reason+'\\nບັນທຶກສຳເລັດ!');
+  }
+  sessionFinished=true;
+ }catch(e){status('ບັນທຶກຄະແນນບໍ່ສຳເລັດ');alert('ບັນທຶກບໍ່ສຳເລັດ: '+e.message);}
+ finally{finishing=false;updateStats();}
+}
+async function sendSignal(kind,payload){if(!roomCode)return;await fetch('/api/signal/'+roomCode,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sender:'pc',kind,payload})});}
+async function pollSignals(){
+ if(!roomCode||polling||!pc)return; polling=true;
+ try{
+  const r=await fetch('/api/signal/'+roomCode+'?sender=pc&after='+cursor,{cache:'no-store'});
+  const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||('Signaling HTTP '+r.status));
+  for(const m of d.messages||[]){
+   cursor=Math.max(cursor,m.id);
+   if(m.kind==='answer'){
+    if(!pc.currentRemoteDescription){await pc.setRemoteDescription(m.payload);}
+    for(const c of pendingCandidates){try{await pc.addIceCandidate(c);}catch(err){console.warn('Queued ICE candidate failed',err);}}
+    pendingCandidates=[]; status('ໄດ້ຮັບ Answer • ກຳລັງຈັບຄູ່ສັນຍານ',true);
+   }else if(m.kind==='candidate'&&m.payload){
+    const c=new RTCIceCandidate(m.payload);
+    if(pc.remoteDescription){try{await pc.addIceCandidate(c);}catch(err){console.warn('ICE candidate failed',err);}}
+    else pendingCandidates.push(c);
+   }else if(m.kind==='bye'){status('ກ້ອງມືຖືຕັດການເຊື່ອມຕໍ່');}
+  }
+ }catch(e){console.error('PC signaling poll failed',e);$('pairError').textContent='Signaling: '+e.message;}
+ finally{polling=false;}
+}
+async function stopCurrentCamera(){
+ if(signalTimer){clearInterval(signalTimer);signalTimer=null;}
+ if(pc){try{pc.close();}catch(e){}pc=null;}
+ if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}
+ video.srcObject=null;roomCode=null;cursor=-1;pendingCandidates=[];
+}
+async function usePCCamera(){
+ try{
+  await stopCurrentCamera();
+  if(!navigator.mediaDevices?.getUserMedia)throw new Error('Browser ນີ້ບໍ່ຮອງຮັບ Camera API. ຕ້ອງໃຊ້ HTTPS ຫຼື localhost.');
+  localStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}},audio:false});
+  video.srcObject=localStream;video.muted=true;await video.play();
+  $('pairPanel').hidden=true;$('pcCameraBtn').classList.add('active');$('phoneCameraBtn').classList.remove('active');
+  $('camState').textContent='PC CAMERA';status('ເຊື່ອມກ້ອງ PC ແລ້ວ • ຢືນໃຫ້ເຫັນເຕັມຕົວ',true);
+ }catch(e){console.error(e);status('ເປີດກ້ອງ PC ບໍ່ສຳເລັດ');alert('ເປີດກ້ອງ PC ບໍ່ໄດ້: '+e.message);}
+}
+async function choosePhoneCamera(){
+ await stopCurrentCamera();$('pairPanel').hidden=false;$('pcCameraBtn').classList.remove('active');$('phoneCameraBtn').classList.add('active');
+ if(video.srcObject===localStream){stopCurrentCamera();}
+ status('ສ້າງ QR Code ເພື່ອເຊື່ອມກ້ອງມືຖື');
+}
+$('pcCameraBtn').addEventListener('click',usePCCamera);
+$('phoneCameraBtn').addEventListener('click',choosePhoneCamera);
+$('jumpMode').addEventListener('change',e=>{jumpMode=e.target.value;floorSamples=[];floorY=null;calibrationReady=false;jumpCandidateFrames=0;airborne=false;$('jumpHint').textContent=jumpMode==='vertical'?'VERTICAL JUMP • ກະໂດດສູງຢູ່ກັບທີ່':jumpMode==='rope'?'ROPE SKIPPING • ກະໂດດຕໍ່ເນື່ອງ':'BOTH MODES • ກວດຈັບທຸກຮູບແບບ';status('ປ່ຽນໂໝດແລ້ວ • ຢືນນິ່ງເພື່ອປັບລະດັບພື້ນ');});
+async function createPair(){
+ await stopCurrentCamera();$('pairPanel').hidden=false;$('pcCameraBtn').classList.remove('active');$('phoneCameraBtn').classList.add('active');
+ $('makePair').disabled=true;$('makePair').textContent='ກຳລັງສ້າງ...';$('pairError').textContent='';
+ try{
+  const res=await fetch('/api/pair',{method:'POST',headers:{'Accept':'application/json'}});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok || !data.ok || !data.code || !data.phone_url) throw new Error(data.error||('Server error '+res.status));
+  roomCode=data.code;
+  $('pairCode').textContent='ລະຫັດ: '+roomCode;
+  $('pairHint').textContent='ສະແກນ QR ຫຼື ເປີດລິ້ງດ້ານລຸ່ມໃນມືຖື';
+  const link=$('phoneLink');link.href=data.phone_url;link.textContent=data.phone_url;link.hidden=false;
+  $('qrcode').innerHTML='';
+  if(window.QRCode){
+    new QRCode($('qrcode'),{text:data.phone_url,width:180,height:180,correctLevel:QRCode.CorrectLevel.M});
+  }else{
+    $('qrcode').textContent='QR library ໂຫຼດບໍ່ສຳເລັດ';
+    $('pairError').textContent='ສາມາດກົດລິ້ງດ້ານລຸ່ມເພື່ອເປີດໃນມືຖືແທນໄດ້.';
+  }
+  pc=new RTCPeerConnection({iceServers:ICE_SERVERS, iceCandidatePoolSize:4});
+  // CRITICAL: the PC is the offerer and receives the phone's camera stream.
+  // Reserve a video m-line BEFORE createOffer(), otherwise the offer can
+  // contain no video section and the phone cannot negotiate a video track.
+  pc.addTransceiver('video',{direction:'recvonly'});
+  pc.onicecandidate=e=>{if(e.candidate)sendSignal('candidate',e.candidate.toJSON()).catch(err=>{console.error('Send PC ICE failed',err);$('pairError').textContent='ສົ່ງ ICE candidate ບໍ່ສຳເລັດ: '+err.message;});};
+  pc.onconnectionstatechange=()=>{const s=pc.connectionState;console.log('PC connectionState:',s);$('camState').textContent='WebRTC: '+s;if(s==='connected'){status('WebRTC ເຊື່ອມຕໍ່ແລ້ວ',true);}else if(s==='failed'){status('WebRTC ລົ້ມເຫຼວ • ກວດ TURN Server');$('pairError').textContent='WebRTC connection failed. ອາດຕ້ອງຕັ້ງຄ່າ TURN Server.';}else if(s==='disconnected'){status('ສັນຍານຂາດ • ກຳລັງລອງໃໝ່');}};
+  pc.oniceconnectionstatechange=()=>{const s=pc.iceConnectionState;console.log('PC ICE state:',s);$('pairHint').textContent='ICE: '+s;$('camState').textContent='ICE: '+s;if(s==='failed')$('pairError').textContent='ICE failed: STUN ບໍ່ສາມາດຫາເສັ້ນທາງໄດ້. ຕ້ອງກວດ TURN.';};
+  pc.ontrack=async e=>{
+   console.log('PC received remote track:',e.track.kind,e.track.readyState);
+   if(e.track.kind!=='video') return;
+   const stream=(e.streams&&e.streams[0])?e.streams[0]:new MediaStream([e.track]);
+   if(video.srcObject!==stream) video.srcObject=stream;
+   video.muted=true; video.autoplay=true; video.playsInline=true;
+   const playRemote=async()=>{
+    try{await video.play();console.log('Remote video play() succeeded');}
+    catch(err){console.error('Remote video play failed',err);$('pairError').textContent='Video playback: '+err.message;}
+   };
+   video.onloadedmetadata=()=>{console.log('Remote video metadata:',video.videoWidth,video.videoHeight);playRemote();};
+   video.onplaying=()=>{$('camState').textContent='ກຳລັງສະແດງພາບສົດ';$('startBtn').disabled=true;status('ຮັບພາບສົດຈາກມືຖື • ຢືນໃຫ້ເຫັນເຕັມຕົວ ແລະ ເລີ່ມໂດດໄດ້ເລີຍ',true);};
+   video.onerror=()=>{$('pairError').textContent='Video element error: '+(video.error?.message||video.error?.code||'unknown');};
+   e.track.onunmute=()=>{console.log('Remote video track unmuted');playRemote();};
+   e.track.onmute=()=>{console.warn('Remote video track muted');$('camState').textContent='ລໍຖ້າພາບຈາກມືຖື...';};
+   await playRemote();
+  };
+  const offer=await pc.createOffer();
+  if(!offer.sdp || !offer.sdp.includes('m=video')) throw new Error('Offer ບໍ່ມີ Video Media Section');
+  await pc.setLocalDescription(offer);await sendSignal('offer',pc.localDescription);
+  status('ລໍຖ້າມືຖືສະແກນ QR Code');
+  if(signalTimer)clearInterval(signalTimer);
+  signalTimer=setInterval(pollSignals,700); pollSignals();
+  $('makePair').textContent='ສ້າງ QR Code ໃໝ່';
+  $('makePair').disabled=false;
+ }catch(e){
+  console.error('Pairing failed:',e);
+  status('ສ້າງການເຊື່ອມຕໍ່ບໍ່ສຳເລັດ');
+  $('pairError').textContent='ຜິດພາດ: '+(e.message||'ກວດສອບ Server ແລະ Login ອີກຄັ້ງ');
+  $('makePair').disabled=false;$('makePair').textContent='ລອງສ້າງ QR Code ອີກຄັ້ງ';
+ }
+}
+function drawResults(results){
+ if(!video.videoWidth)return;
+ canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(results.poseLandmarks){
+  const L=results.poseLandmarks;
+  box.style.display='block';
+  status(calibrationReady?'ພ້ອມນັບ • ຢືນນິ່ງໃຫ້ກ້ອງຈັບລະດັບພື້ນ':'ກວດພົບຄົນ • ກຳລັງປັບລະດັບພື້ນ',true);
+  $('camState').textContent='ກວດພົບຮ່າງກາຍແລ້ວ';
+  const xs=L.filter(p=>p.visibility>.45).map(p=>p.x),ys=L.filter(p=>p.visibility>.45).map(p=>p.y);
+  if(xs.length){
+   const stage=$('cameraStage'),sw=stage.clientWidth,sh=stage.clientHeight,ar=video.videoWidth/video.videoHeight,sar=sw/sh;
+   let dw=sw,dh=sh,ox=0,oy=0;
+   if(ar>sar){dh=sw/ar;oy=(sh-dh)/2;}else{dw=sh*ar;ox=(sw-dw)/2;}
+   const minX=Math.max(0,Math.min(...xs)),minY=Math.max(0,Math.min(...ys)),maxX=Math.min(1,Math.max(...xs)),maxY=Math.min(1,Math.max(...ys));
+   box.style.left=(ox+minX*dw)+'px';box.style.top=(oy+minY*dh)+'px';box.style.width=((maxX-minX)*dw)+'px';box.style.height=((maxY-minY)*dh)+'px';
+  }
+  const pairs=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[29,31],[28,30],[30,32]];
+  ctx.lineWidth=Math.max(3,canvas.width/260);ctx.strokeStyle='#25f69a';ctx.fillStyle='#8affc5';
+  pairs.forEach(([a,b])=>{if(L[a].visibility>.4&&L[b].visibility>.4){ctx.beginPath();ctx.moveTo(L[a].x*canvas.width,L[a].y*canvas.height);ctx.lineTo(L[b].x*canvas.width,L[b].y*canvas.height);ctx.stroke();}});
+  L.forEach(p=>{if(p.visibility>.55){ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,Math.max(3,canvas.width/180),0,Math.PI*2);ctx.fill();}});
+
+  // Estimate the bottom of each foot from ankle, heel and toe landmarks.
+  // MediaPipe indices: left 27/29/31, right 28/30/32.
+  const footBottom=ids=>{
+   const pts=ids.map(i=>L[i]).filter(p=>p&&p.visibility>.5);
+   return pts.length>=2?Math.max(...pts.map(p=>p.y)):null;
+  };
+  const leftFoot=footBottom([27,29,31]),rightFoot=footBottom([28,30,32]);
+  const feetVisible=leftFoot!==null&&rightFoot!==null;
+
+  // Calibrate only while both feet are visible and nearly motionless.
+  // This prevents a moving/sitting person from setting a false ground level.
+  if(feetVisible&&!running&&!sessionFinished&&!paused){
+   const sample=(leftFoot+rightFoot)/2;
+   const feetLevelDifference=Math.abs(leftFoot-rightFoot);
+   const stable=lastStableFootY===null||Math.abs(sample-lastStableFootY)<.012;
+   if(stable&&feetLevelDifference<.10){
+    floorSamples.push(sample);
+    if(floorSamples.length>45)floorSamples.shift();
+   }else{
+    floorSamples=[sample];
+   }
+   lastStableFootY=sample;
+   // About 1.5 seconds of stable standing (at 30 FPS) before enabling counting.
+   if(floorSamples.length>=35){
+    const sorted=[...floorSamples].sort((a,b)=>a-b);
+    floorY=sorted[Math.floor(sorted.length*.75)];
+    calibrationReady=true;
+   }else{
+    calibrationReady=false;
+   }
+  }
+
+  // Draw a visible horizontal ground reference across the camera image.
+  if(floorY!==null&&calibrationReady){
+   const y=floorY*canvas.height;
+   ctx.save();ctx.setLineDash([Math.max(10,canvas.width*.012),Math.max(7,canvas.width*.008)]);
+   ctx.lineWidth=Math.max(3,canvas.width/480);ctx.strokeStyle='#ffd54a';ctx.shadowColor='#ffbf24';ctx.shadowBlur=5;
+   ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke();ctx.setLineDash([]);ctx.shadowBlur=0;
+   ctx.fillStyle='#ffd54a';ctx.font=`bold ${Math.max(18,canvas.width*.022)}px Arial`;
+   ctx.fillText('GROUND LEVEL • ລະດັບພື້ນ',Math.max(12,canvas.width*.02),Math.max(24,y-10));ctx.restore();
+  }
+
+  if(!paused&&feetVisible&&floorY!==null&&calibrationReady){
+   const liftThreshold=jumpMode==='vertical'?.055:(jumpMode==='rope'?.035:.045); // adapt sensitivity to selected jump style
+   const landingTolerance=.025;
+   const bothFeetAbove=leftFoot<floorY-liftThreshold&&rightFoot<floorY-liftThreshold;
+   const bothFeetNearGround=leftFoot>=floorY-landingTolerance&&rightFoot>=floorY-landingTolerance;
+   const now=Date.now();
+   // Require several consecutive AI frames above the line to reject pose jitter.
+   if(!airborne&&bothFeetAbove){
+    jumpCandidateFrames++;
+    if(jumpCandidateFrames>=3){airborne=true;takeoffAt=now;jumpCandidateFrames=0;$('camState').textContent='AIRBORNE • TAKE-OFF';}
+   }else if(!bothFeetAbove){jumpCandidateFrames=0;}
+   // Count only after a complete take-off/landing cycle.
+   if(airborne&&bothFeetNearGround){
+    airborne=false;$('camState').textContent='LANDING • ລົງພື້ນ';
+    if(sessionFinished){jumps=0;seconds=0;maxHeight=0;totalHeight=0;totalAirtime=0;heightSamples=0;lastAirtime=0;sessionFinished=false;updateStats();}
+    const airtime=Math.max(0,(now-takeoffAt)/1000);
+    if(airtime>=.12&&airtime<=2.5){
+     // Physics estimate: h = g*t^2/8. Requires a stable side/front view and calibration.
+     const heightCm=(9.81*airtime*airtime/8)*100;
+     lastAirtime=airtime;currentHeight=heightCm;maxHeight=Math.max(maxHeight,heightCm);totalHeight+=heightCm;totalAirtime+=airtime;heightSamples++;
+     if(!running&&!paused&&!finishing){startAutomaticWorkout(now);}
+     if(running&&!paused){jumps++;lastJump=now;updateStats();}
+    }
+   }
+  }else if(!feetVisible){
+   jumpCandidateFrames=0;
+  }
+ }else{
+  box.style.display='none';
+  status('ຍັງບໍ່ພົບຄົນ • ຈັດມຸມກ້ອງໃໝ່');
+  $('camState').textContent='ບໍ່ພົບຕົວຄົນ';
+ }
+} 
+async function initPose(){if(!window.Pose){status('ໂຫຼດ AI ບໍ່ສຳເລັດ • ກວດ Internet');return;}pose=new Pose({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}`});pose.setOptions({modelComplexity:1,smoothLandmarks:true,enableSegmentation:false,minDetectionConfidence:.55,minTrackingConfidence:.55});pose.onResults(drawResults);async function frame(ts){if(video.readyState>=2&&video.videoWidth&&!poseBusy&&ts-lastPoseFrame>=33){poseBusy=true;lastPoseFrame=ts;try{await pose.send({image:video});}catch(e){console.warn('Pose frame failed',e);}finally{poseBusy=false;}}requestAnimationFrame(frame);}requestAnimationFrame(frame);}
+$('makePair').onclick=createPair;
+// Phone camera remains the default to preserve the existing QR/WebRTC workflow.
+$('pairPanel').hidden=false;
+$('startBtn').onclick=()=>{}; // Auto Start is triggered by the first detected jump.
+$('pauseBtn').onclick=()=>{
+ paused=!paused;
+ if(!paused)lastJump=Date.now(); // give the athlete time to resume after a manual pause
+ $('pauseBtn').innerHTML=paused?'▶<small>ສືບຕໍ່</small>':'Ⅱ<small>ພັກ</small>';
+ status(paused?'ພັກການນັບ':'ກັບມານັບອັດຕະໂນມັດ',!paused);
+};
+$('stopBtn').onclick=()=>finishWorkout('ກົດຢຸດດ້ວຍຕົນເອງ');
+initPose();
+</script>{% endblock %}
